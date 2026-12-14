@@ -90,7 +90,7 @@ class PimpBunny : MainAPI() {
 
     private suspend fun solveBunnyShieldPow(pow: String): String? = withContext(Dispatchers.Default) {
         val parts = pow.split("#")
-        if (parts.size < 2) return null
+        if (parts.size < 2) return@withContext null
         val userkey = parts[0]
         val challenge = parts[1]
         val diff = 13
