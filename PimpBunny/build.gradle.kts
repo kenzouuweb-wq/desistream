@@ -1,5 +1,5 @@
 // Use an integer for version numbers
-version = 2
+version = 3
 
 cloudstream {
     description = "PimpBunny (pimpbunny.com) - video catalog and streams"

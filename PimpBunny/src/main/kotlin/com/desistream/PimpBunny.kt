@@ -303,7 +303,7 @@ class PimpBunny : MainAPI() {
         val (raw, pageCookies) = getText(pageUrl)
         val doc = Jsoup.parse(raw, pageUrl)
         val cookieHeader = pageCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
-        val videoHeaders = mapOf("User-Agent" to ua, "Referer" to pageUrl, "Cookie" to cookieHeader)
+        var videoHeaders = mapOf("User-Agent" to ua, "Referer" to pageUrl, "Cookie" to cookieHeader)
 
         val html = raw.replace("&quot;", "\"").replace("&#34;", "\"").replace("&amp;", "&")
         val title = extractTitleFromHtml(doc).ifBlank { "Video" }
@@ -316,7 +316,7 @@ class PimpBunny : MainAPI() {
         )
 
         val seen = HashSet<String>()
-        var found = false
+        val candidates = ArrayList<Pair<String, String>>() // label, src
         for (m in sourceRegex.findAll(html)) {
             val label = m.groupValues[1]
             val src = m.groupValues[2].replace("\\/", "/").trim()
@@ -324,7 +324,34 @@ class PimpBunny : MainAPI() {
             if (!Regex("""\.(mp4|m3u8|mpd)(/|\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(src)) continue
             if (src.contains("_preview.mp4", true)) continue
             if (!seen.add(src)) continue
+            candidates.add(label to src)
+        }
 
+        // Warm up: solve Bunny Shield for the CDN/video URL if needed, so ExoPlayer gets valid cookies
+        if (candidates.isNotEmpty()) {
+            try {
+                val testUrl = candidates[0].second
+                val testRes = app.get(
+                    testUrl,
+                    headers = mapOf("User-Agent" to ua, "Referer" to pageUrl, "Range" to "bytes=0-0", "Cookie" to cookieHeader),
+                    cookies = pageCookies,
+                    allowRedirects = true
+                )
+                val testBody = testRes.text
+                if (isShieldPage(testRes.code, testBody)) {
+                    solveShieldIfNeeded(testUrl, testRes.code, testBody, testRes.cookies)
+                }
+                val warmCookies = pageCookies.toMutableMap()
+                warmCookies.putAll(testRes.cookies)
+                warmCookies.putAll(shieldCookies)
+                val warmCookieHeader = warmCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                videoHeaders = mapOf("User-Agent" to ua, "Referer" to pageUrl, "Cookie" to warmCookieHeader)
+            } catch (_: Throwable) {
+            }
+        }
+
+        var found = false
+        for ((label, src) in candidates) {
             val quality = qualityFromLabel(label, src)
             val qualityLabel = when (quality) {
                 Qualities.P2160.value -> "2160p"
