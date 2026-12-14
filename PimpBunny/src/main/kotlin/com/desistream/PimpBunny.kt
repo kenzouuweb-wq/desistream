@@ -10,7 +10,6 @@ import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.fixUrl
-import com.lagradost.cloudstream3.fixUrlNull
 import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newMovieLoadResponse
@@ -65,6 +64,11 @@ class PimpBunny : MainAPI() {
         return text?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
     }
 
+    private fun fixUrlNullSafe(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        return fixUrl(url)
+    }
+
     private fun decodeEntities(text: String): String {
         return text
             .replace("&amp;", "&")
@@ -86,7 +90,7 @@ class PimpBunny : MainAPI() {
                 ?: this.selectFirst("img")?.attr("alt")
         ).ifBlank { return null }
 
-        val poster = fixUrlNull(
+        val poster = fixUrlNullSafe(
             this.selectFirst("img")?.attr("src")?.ifBlank { null }
                 ?: this.selectFirst("img")?.attr("data-src")
         )
@@ -108,7 +112,7 @@ class PimpBunny : MainAPI() {
             if (!Regex("/videos/[^/]+/?$").containsMatchIn(href)) return@mapNotNull null
             val img = el.selectFirst("img") ?: return@mapNotNull null
             val title = cleanText(img.attr("alt")).ifBlank { return@mapNotNull null }
-            val poster = fixUrlNull(img.attr("src").ifBlank { img.attr("data-src") })
+            val poster = fixUrlNullSafe(img.attr("src").ifBlank { img.attr("data-src") })
             newMovieSearchResponse(title, fixUrl(href), TvType.NSFW) {
                 this.posterUrl = poster
             }
@@ -190,7 +194,7 @@ class PimpBunny : MainAPI() {
         val doc = res.document
 
         val title = extractTitleFromHtml(html, doc).ifBlank { "PimpBunny Video" }
-        val poster = fixUrlNull(
+        val poster = fixUrlNullSafe(
             doc.selectFirst("meta[property=og:image]")?.attr("content")?.ifBlank { null }
                 ?: doc.selectFirst("meta[name=twitter:image]")?.attr("content")
         )
