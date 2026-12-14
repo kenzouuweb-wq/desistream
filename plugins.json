@@ -1,0 +1,22 @@
+[
+    {
+        "url": "https://raw.githubusercontent.com/kenzouuweb-wq/desistream/builds/PimpBunny.cs3",
+        "status": 1,
+        "version": 4,
+        "name": "PimpBunny",
+        "internalName": "PimpBunny",
+        "authors": [
+            "desistream"
+        ],
+        "description": "PimpBunny (pimpbunny.com) - video catalog and streams",
+        "fileSize": 24469,
+        "repositoryUrl": "https://github.com/kenzouuweb-wq/desistream",
+        "language": "en",
+        "tvTypes": [
+            "NSFW"
+        ],
+        "iconUrl": "https://pimpbunny.com/favicon.ico",
+        "apiVersion": 1,
+        "fileHash": "sha256-6079931f4efd02f0609ee7eee80aecf36194198965806949de8ef51254cb9cae"
+    }
+]

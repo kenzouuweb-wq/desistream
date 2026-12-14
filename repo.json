@@ -1,0 +1,8 @@
+{
+    "name": "DesiStream",
+    "description": "DesiStream Cloudstream extensions",
+    "manifestVersion": 1,
+    "pluginLists": [
+        "https://raw.githubusercontent.com/kenzouuweb-wq/desistream/builds/plugins.json"
+    ]
+}
