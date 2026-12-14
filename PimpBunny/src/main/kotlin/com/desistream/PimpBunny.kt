@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.jsoup.nodes.Element
 
 class PimpBunny : MainAPI() {
@@ -258,16 +259,16 @@ class PimpBunny : MainAPI() {
                 else -> "Direct"
             }
 
-            callback(
-                ExtractorLink(
-                    source = name,
-                    name = "$title - $actress - ($qualityLabel)",
-                    url = src,
-                    referer = pageUrl,
-                    quality = quality,
-                    isM3u8 = src.contains(".m3u8"),
-                    headers = mapOf("User-Agent" to ua, "Referer" to pageUrl)
-                )
+            callback.invoke(
+                newExtractorLink(
+                    this.name,
+                    "$title - $actress - ($qualityLabel)",
+                    src
+                ).apply {
+                    this.referer = pageUrl
+                    this.quality = quality
+                    this.headers = mapOf("User-Agent" to ua, "Referer" to pageUrl)
+                }
             )
             found = true
         }
@@ -281,16 +282,16 @@ class PimpBunny : MainAPI() {
                 if (!u.startsWith("http")) continue
                 if (!seen.add(u)) continue
                 val q = qualityFromLabel("", u)
-                callback(
-                    ExtractorLink(
-                        source = name,
-                        name = "$title - $actress - (Direct)",
-                        url = u,
-                        referer = pageUrl,
-                        quality = q,
-                        isM3u8 = u.contains(".m3u8"),
-                        headers = mapOf("User-Agent" to ua, "Referer" to pageUrl)
-                    )
+                callback.invoke(
+                    newExtractorLink(
+                        this.name,
+                        "$title - $actress - (Direct)",
+                        u
+                    ).apply {
+                        this.referer = pageUrl
+                        this.quality = q
+                        this.headers = mapOf("User-Agent" to ua, "Referer" to pageUrl)
+                    }
                 )
                 found = true
             }
