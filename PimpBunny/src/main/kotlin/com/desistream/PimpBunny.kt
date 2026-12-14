@@ -364,10 +364,27 @@ class PimpBunny : MainAPI() {
                 else -> "Direct"
             }
 
+            val proxied = "http://127.0.0.1:7010/proxy/stream?url=${java.net.URLEncoder.encode(src, "UTF-8")}" +
+                "&referer=${java.net.URLEncoder.encode(pageUrl, "UTF-8")}" +
+                "&ua=${java.net.URLEncoder.encode(ua, "UTF-8")}"
+
             callback.invoke(
                 newExtractorLink(
                     this.name,
                     "$title - $actress - ($qualityLabel)",
+                    proxied
+                ).apply {
+                    this.referer = pageUrl
+                    this.quality = quality
+                    this.headers = videoHeaders
+                }
+            )
+
+            // Also provide direct link as fallback
+            callback.invoke(
+                newExtractorLink(
+                    this.name,
+                    "$title - $actress - ($qualityLabel) [Direct]",
                     src
                 ).apply {
                     this.referer = pageUrl
