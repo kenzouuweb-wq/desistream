@@ -223,6 +223,10 @@ class PimpBunny : MainAPI() {
         val pageUrl = data
         val res = app.get(pageUrl, headers = headers, cookies = cookies)
         val raw = res.text
+        val pageCookies = cookies.toMutableMap()
+        pageCookies.putAll(res.cookies)
+        val cookieHeader = pageCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        val videoHeaders = mapOf("User-Agent" to ua, "Referer" to pageUrl, "Cookie" to cookieHeader)
         val html = raw
             .replace("&quot;", "\"")
             .replace("&#34;", "\"")
@@ -267,7 +271,7 @@ class PimpBunny : MainAPI() {
                 ).apply {
                     this.referer = pageUrl
                     this.quality = quality
-                    this.headers = mapOf("User-Agent" to ua, "Referer" to pageUrl)
+                    this.headers = videoHeaders
                 }
             )
             found = true
@@ -290,7 +294,7 @@ class PimpBunny : MainAPI() {
                     ).apply {
                         this.referer = pageUrl
                         this.quality = q
-                        this.headers = mapOf("User-Agent" to ua, "Referer" to pageUrl)
+                        this.headers = videoHeaders
                     }
                 )
                 found = true
