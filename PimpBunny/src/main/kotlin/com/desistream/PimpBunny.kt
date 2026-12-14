@@ -17,7 +17,13 @@ import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class PimpBunny : MainAPI() {
     override var mainUrl = "https://pimpbunny.com"
@@ -36,6 +42,7 @@ class PimpBunny : MainAPI() {
         "Referer" to "$mainUrl/"
     )
     private val cookies = mapOf("is_age_ok" to "1")
+    @Volatile private var shieldCookies: Map<String, String> = emptyMap()
 
     override val mainPage = mainPageOf(
         "$mainUrl/videos/?sort_by=video_viewed" to "Most Viewed",
@@ -61,24 +68,112 @@ class PimpBunny : MainAPI() {
         }
     }
 
-    private fun cleanText(text: String?): String {
-        return text?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+    private fun cleanText(text: String?): String = text?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+
+    private fun decodeEntities(text: String): String = text
+        .replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'")
+        .replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
+
+    private fun fixUrlNullSafe(url: String?): String? = if (url.isNullOrBlank()) null else fixUrl(url)
+
+    private fun mergedCookies(extra: Map<String, String> = emptyMap()): Map<String, String> {
+        val m = cookies.toMutableMap()
+        m.putAll(shieldCookies)
+        m.putAll(extra)
+        return m
     }
 
-    private fun fixUrlNullSafe(url: String?): String? {
-        if (url.isNullOrBlank()) return null
-        return fixUrl(url)
+    private fun isShieldPage(code: Int, body: String): Boolean {
+        if (code == 403) return true
+        return body.length < 20000 && Regex("bunny[\\s_-]*shield|Establishing a secure connection|shield-challenge", RegexOption.IGNORE_CASE).containsMatchIn(body)
     }
 
-    private fun decodeEntities(text: String): String {
-        return text
-            .replace("&amp;", "&")
-            .replace("&quot;", "\"")
-            .replace("&#039;", "'")
-            .replace("&apos;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&nbsp;", " ")
+    private suspend fun solveBunnyShieldPow(pow: String): String? = withContext(Dispatchers.Default) {
+        val parts = pow.split("#")
+        if (parts.size < 2) return null
+        val userkey = parts[0]
+        val challenge = parts[1]
+        val diff = 13
+        val diffString = "0".repeat(diff / 8) // "0"
+        val salt = userkey.toByteArray(Charsets.UTF_8)
+        val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+            .withIterations(2)
+            .withMemoryAsKB(512)
+            .withParallelism(1)
+            .withSalt(salt)
+            .build()
+
+        val hashLen = 32
+        val out = ByteArray(hashLen)
+        for (i in 0..5_000_000) {
+            val gen = Argon2BytesGenerator()
+            gen.init(params)
+            val pass = (challenge + i.toString()).toByteArray(Charsets.UTF_8)
+            gen.generateBytes(pass, out)
+            // hex
+            val sb = StringBuilder(hashLen * 2)
+            for (b in out) sb.append(((b.toInt() shr 4) and 0xF).toString(16)).append((b.toInt() and 0xF).toString(16))
+            val hashHex = sb.toString()
+            if (hashHex.startsWith(diffString)) {
+                val nibble = Character.digit(hashHex[diffString.length], 16)
+                val mask = 0xff shr (((diffString.length + 1) * 8) - diff)
+                if ((nibble and mask) == 0) return@withContext i.toString()
+            }
+        }
+        null
+    }
+
+    private suspend fun solveShieldIfNeeded(url: String, responseCode: Int, body: String, respCookies: Map<String, String>): Boolean {
+        if (!isShieldPage(responseCode, body)) return false
+        val pow = Regex("""data-pow="([^"]+)"""").find(body)?.groupValues?.getOrNull(1) ?: return false
+        val answer = try { solveBunnyShieldPow(pow) } catch (_: Throwable) { null } ?: return false
+        val verifyHeaders = mapOf(
+            "User-Agent" to ua,
+            "Content-Type" to "application/json",
+            "BunnyShield-Challenge-Response" to "$pow#$answer",
+            "Referer" to "$mainUrl/",
+            "Origin" to mainUrl,
+            "Accept" to "*/*"
+        )
+        val ck = mergedCookies(respCookies)
+        val verify = app.post("$mainUrl/.bunny-shield/verify-pow", headers = verifyHeaders, cookies = ck, allowRedirects = false)
+        val newCookies = verify.cookies.toMutableMap()
+        // keep any existing ones
+        val merged = shieldCookies.toMutableMap()
+        merged.putAll(respCookies)
+        merged.putAll(newCookies)
+        shieldCookies = merged
+        return verify.code in 200..399
+    }
+
+    private suspend fun getDocument(url: String): Document {
+        val res = app.get(url, headers = headers, cookies = mergedCookies())
+        val body = res.text
+        if (isShieldPage(res.code, body)) {
+            val solved = solveShieldIfNeeded(url, res.code, body, res.cookies)
+            if (solved) {
+                val res2 = app.get(url, headers = headers, cookies = mergedCookies())
+                return res2.document
+            }
+            return Jsoup.parse(body, url)
+        }
+        return res.document
+    }
+
+    private suspend fun getText(url: String): Pair<String, Map<String, String>> {
+        val res = app.get(url, headers = headers, cookies = mergedCookies())
+        val body = res.text
+        val allCookies = mergedCookies(res.cookies)
+        if (isShieldPage(res.code, body)) {
+            val solved = solveShieldIfNeeded(url, res.code, body, res.cookies)
+            if (solved) {
+                val res2 = app.get(url, headers = headers, cookies = mergedCookies())
+                val merged = mergedCookies(res2.cookies)
+                return res2.text to merged
+            }
+        }
+        return body to allCookies
     }
 
     private fun Element.toSearchResult(): SearchResponse? {
@@ -90,39 +185,31 @@ class PimpBunny : MainAPI() {
                 ?.ifBlank { null }
                 ?: this.selectFirst("img")?.attr("alt")
         ).ifBlank { return null }
-
         val poster = fixUrlNullSafe(
             this.selectFirst("img")?.attr("src")?.ifBlank { null }
                 ?: this.selectFirst("img")?.attr("data-src")
         )
-
         return newMovieSearchResponse(title, url, TvType.NSFW) {
             this.posterUrl = poster
         }
     }
 
-    private fun parseSearchPage(doc: org.jsoup.nodes.Document): List<SearchResponse> {
-        // New Astro layout
+    private fun parseSearchPage(doc: Document): List<SearchResponse> {
         val anchors = doc.select("a.b6m-video[href*=/videos/]")
-        if (anchors.isNotEmpty()) {
-            return anchors.mapNotNull { it.toSearchResult() }
-        }
-        // Fallback: any video links
+        if (anchors.isNotEmpty()) return anchors.mapNotNull { it.toSearchResult() }
         return doc.select("a[href*=/videos/]").mapNotNull { el ->
             val href = el.attr("href")
             if (!Regex("/videos/[^/]+/?$").containsMatchIn(href)) return@mapNotNull null
             val img = el.selectFirst("img") ?: return@mapNotNull null
             val title = cleanText(img.attr("alt")).ifBlank { return@mapNotNull null }
             val poster = fixUrlNullSafe(img.attr("src").ifBlank { img.attr("data-src") })
-            newMovieSearchResponse(title, fixUrl(href), TvType.NSFW) {
-                this.posterUrl = poster
-            }
+            newMovieSearchResponse(title, fixUrl(href), TvType.NSFW) { this.posterUrl = poster }
         }.distinctBy { it.url }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = pageUrl(request.data, page)
-        val doc = app.get(url, headers = headers, cookies = cookies).document
+        val doc = getDocument(url)
         val home = parseSearchPage(doc)
         return newHomePageResponse(
             HomePageList(request.name, home, isHorizontalImages = true),
@@ -134,11 +221,11 @@ class PimpBunny : MainAPI() {
         val q = query.trim()
         if (q.isBlank()) return emptyList()
         val url = "$mainUrl/search/?q=${java.net.URLEncoder.encode(q, "UTF-8")}"
-        val doc = app.get(url, headers = headers, cookies = cookies).document
+        val doc = getDocument(url)
         return parseSearchPage(doc)
     }
 
-    private fun extractTitleFromHtml(html: String, doc: org.jsoup.nodes.Document): String {
+    private fun extractTitleFromHtml(doc: Document): String {
         val og = doc.selectFirst("meta[property=og:title]")?.attr("content").orEmpty()
         val raw = og.ifBlank { doc.title() }
         return cleanText(decodeEntities(raw))
@@ -147,11 +234,8 @@ class PimpBunny : MainAPI() {
     }
 
     private fun extractModelsFromHtml(html: String): List<String> {
-        val block = Regex(
-            """class="[^"]*_models_krabo_[^"]*"[\s\S]*?</astro-slot>""",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.value.orEmpty()
-
+        val block = Regex("""class="[^"]*_models_krabo_[^"]*"[\s\S]*?</astro-slot>""", RegexOption.IGNORE_CASE)
+            .find(html)?.value.orEmpty()
         val nameRegex = Regex("""class="[^"]*_name_[^"]*"[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
         val names = LinkedHashSet<String>()
         for (m in nameRegex.findAll(block)) {
@@ -190,20 +274,15 @@ class PimpBunny : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val res = app.get(url, headers = headers, cookies = cookies)
-        val html = res.text
-        val doc = res.document
-
-        val title = extractTitleFromHtml(html, doc).ifBlank { "PimpBunny Video" }
+        val (raw, _) = getText(url)
+        val doc = Jsoup.parse(raw, url)
+        val title = extractTitleFromHtml(doc).ifBlank { "PimpBunny Video" }
         val poster = fixUrlNullSafe(
             doc.selectFirst("meta[property=og:image]")?.attr("content")?.ifBlank { null }
                 ?: doc.selectFirst("meta[name=twitter:image]")?.attr("content")
         )
-        val description = cleanText(
-            decodeEntities(doc.selectFirst("meta[name=description]")?.attr("content").orEmpty())
-        ).ifBlank { null }
-        val models = extractModelsFromHtml(html)
-
+        val description = cleanText(decodeEntities(doc.selectFirst("meta[name=description]")?.attr("content").orEmpty())).ifBlank { null }
+        val models = extractModelsFromHtml(raw)
         return newMovieLoadResponse(title, url, TvType.NSFW, url) {
             this.posterUrl = poster
             this.plot = listOfNotNull(
@@ -221,18 +300,13 @@ class PimpBunny : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val pageUrl = data
-        val res = app.get(pageUrl, headers = headers, cookies = cookies)
-        val raw = res.text
-        val pageCookies = cookies.toMutableMap()
-        pageCookies.putAll(res.cookies)
+        val (raw, pageCookies) = getText(pageUrl)
+        val doc = Jsoup.parse(raw, pageUrl)
         val cookieHeader = pageCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
         val videoHeaders = mapOf("User-Agent" to ua, "Referer" to pageUrl, "Cookie" to cookieHeader)
-        val html = raw
-            .replace("&quot;", "\"")
-            .replace("&#34;", "\"")
-            .replace("&amp;", "&")
 
-        val title = extractTitleFromHtml(raw, res.document).ifBlank { "Video" }
+        val html = raw.replace("&quot;", "\"").replace("&#34;", "\"").replace("&amp;", "&")
+        val title = extractTitleFromHtml(doc).ifBlank { "Video" }
         val models = extractModelsFromHtml(raw)
         val actress = if (models.isNotEmpty()) models.joinToString(", ") else "Unknown Actress"
 
@@ -276,31 +350,6 @@ class PimpBunny : MainAPI() {
             )
             found = true
         }
-
-        // Fallback: old flashvars style
-        if (!found) {
-            val keys = listOf("video_url", "video_alt_url", "video_alt_url2", "video_alt_url3", "video_alt_url4", "video_alt_url5")
-            for (key in keys) {
-                val re = Regex("""(?:^|[,{\\s])["']?$key["']?\s*:\s*['"]([^'"]+)['"]""")
-                val u = re.find(raw)?.groupValues?.getOrNull(1)?.replace("\\/", "/") ?: continue
-                if (!u.startsWith("http")) continue
-                if (!seen.add(u)) continue
-                val q = qualityFromLabel("", u)
-                callback.invoke(
-                    newExtractorLink(
-                        this.name,
-                        "$title - $actress - (Direct)",
-                        u
-                    ).apply {
-                        this.referer = pageUrl
-                        this.quality = q
-                        this.headers = videoHeaders
-                    }
-                )
-                found = true
-            }
-        }
-
         return found
     }
 }
